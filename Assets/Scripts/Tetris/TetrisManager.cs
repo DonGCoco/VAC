@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 using UnityEngine.Events;
 using VACExperiment.Board;
@@ -60,7 +61,13 @@ namespace VACExperiment.Tetris
         private float gravityElapsed;
         private TextMesh countdownText;
         private TextMesh statsText;
-        public float FallIntervalSeconds => Mathf.Max(0.05f, config != null ? config.tetrisFallIntervalSeconds : 1f);
+        private bool isDemoSession;
+        private Action changeDemoDepth;
+        private float demoResumeAt;
+
+        public float FallIntervalSeconds => isDemoSession
+            ? 0.45f
+            : Mathf.Max(0.05f, config != null ? config.tetrisFallIntervalSeconds : 1f);
 
         // Compatibility entry point for the old two-condition flow.
         public void BeginSession(VacCondition newCondition, TetrisSequenceId newSequence)
@@ -93,7 +100,15 @@ namespace VACExperiment.Tetris
                 config != null ? config.warmupTetrisDurationSeconds : 0f);
         }
 
-        private void BeginSessionInternal(TetrisSequenceId newSequence, float durationSeconds)
+        internal void BeginDemoSession(float secondsPerDepth, Action changeDepth)
+        {
+            if (IsBusy || !isActiveAndEnabled) return;
+            isTrainingSession = true; // Demo rounds do not write participant data.
+            BeginSessionInternal(TetrisSequenceId.T, secondsPerDepth, changeDepth);
+        }
+
+        private void BeginSessionInternal(
+            TetrisSequenceId newSequence, float durationSeconds, Action changeDepth = null)
         {
             if (config == null || board == null || sequenceManager == null)
             {
@@ -101,10 +116,14 @@ namespace VACExperiment.Tetris
                 return;
             }
 
-            if (dataLogger == null)
+            changeDemoDepth = changeDepth;
+            isDemoSession = changeDepth != null;
+            demoResumeAt = 0f;
+
+            if (!isDemoSession && dataLogger == null)
                 dataLogger = FindAnyObjectByType<DataLogger>();
 
-            if (boardDistanceCalibration == null)
+            if (!isDemoSession && boardDistanceCalibration == null)
                 boardDistanceCalibration = FindAnyObjectByType<BoardDistanceCalibration>();
 
             SetVisualsVisible(true);
@@ -144,7 +163,7 @@ namespace VACExperiment.Tetris
             if (IsCountingDown)
             {
                 // Recheck the existing spatial lock throughout countdown.
-                if (boardDistanceCalibration != null &&
+                if (!isDemoSession && boardDistanceCalibration != null &&
                     boardDistanceCalibration.CurrentState != BoardDistanceState.Locked)
                 {
                     CancelSession();
@@ -170,13 +189,24 @@ namespace VACExperiment.Tetris
             if (!IsRunning)
                 return;
 
+            if (demoResumeAt > 0f)
+            {
+                if (now >= demoResumeAt)
+                {
+                    sessionDurationSeconds += now - sessionStartTime;
+                    demoResumeAt = 0f;
+                    SpawnNextPiece();
+                }
+                return;
+            }
+
             RemainingSeconds = Mathf.Max(
                 0f,
                 sessionDurationSeconds - (now - sessionStartTime));
 
             SampleViewingDistance();
 
-            if (RemainingSeconds <= 0f)
+            if (RemainingSeconds <= 0f && changeDemoDepth == null)
             {
                 EndSession();
                 return;
@@ -274,7 +304,9 @@ namespace VACExperiment.Tetris
             HideStats();
             if (activePiece != null) Destroy(activePiece.gameObject);
             activePiece = null;
-            if (dataLogger != null && dataLogger.HasSession)
+            changeDemoDepth = null;
+            demoResumeAt = 0f;
+            if (!isDemoSession && dataLogger != null && dataLogger.HasSession)
                 dataLogger.LogEvent("TetrisCancelled", vacLevel.ToString(), "No completion transition; pending countdown cancelled or running task aborted.");
             onSessionCancelled?.Invoke();
         }
@@ -375,7 +407,19 @@ namespace VACExperiment.Tetris
                 board.ClearBoard();
             }
 
-            SpawnNextPiece();
+            float now = Time.realtimeSinceStartup;
+            if (changeDemoDepth != null && now - sessionStartTime >= sessionDurationSeconds)
+            {
+                // Move the existing board between pieces, then give the second depth its full time.
+                Action changeDepth = changeDemoDepth;
+                changeDemoDepth = null;
+                demoResumeAt = now + 0.3f;
+                changeDepth();
+            }
+            else
+            {
+                SpawnNextPiece();
+            }
             UpdateStats();
         }
 
@@ -412,6 +456,8 @@ namespace VACExperiment.Tetris
         private void EndSession()
         {
             IsRunning = false;
+            changeDemoDepth = null;
+            demoResumeAt = 0f;
             HideStats();
 
             if (activePiece != null)
@@ -470,7 +516,7 @@ namespace VACExperiment.Tetris
             }
 
             Debug.Log(
-                $"Pilot Tetris ended: condition={vacLevel}; sequence={sequenceId}; " +
+                $"{(isDemoSession ? "Demo" : "Pilot")} Tetris ended: condition={vacLevel}; sequence={sequenceId}; " +
                 $"duration={duration:F1}s; score={score}; lines={linesCleared}; " +
                 $"pieces={piecesPlaced}; topOuts={topOuts}.");
 

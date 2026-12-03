@@ -14,6 +14,8 @@ namespace VACExperiment.Tetris
         [SerializeField] private TetrisManager tetrisManager;
         [SerializeField, Range(0.1f, 0.9f)] private float horizontalThreshold = 0.35f;
 
+        [SerializeField] private bool endSessionOnMenu = true;
+
         private MagicLeapController controller;
         private bool subscribed;
         private bool gameplayArmed;
@@ -80,7 +82,7 @@ namespace VACExperiment.Tetris
 
         private void HandleMenu(InputAction.CallbackContext context)
         {
-            if (tetrisManager != null && tetrisManager.IsBusy)
+            if (endSessionOnMenu && tetrisManager != null && tetrisManager.IsBusy)
                 tetrisManager.EndSessionEarly();
         }
 
